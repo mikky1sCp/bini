@@ -1,81 +1,135 @@
 """
-Подготовка данных для Bini v1 (русский)
+Подготовка данных для Bini v1 (русский).
+Изменения:
+  * raw хранится как JSONL (границы документов не теряются)
+  * токенизатор: unk_id=1 (<unk>, а не <pad>), limit_alphabet=4000
+  * токенизация по ДОКУМЕНТАМ, после каждого — <|eos|>
+  * токенизатор обучается на срезе текста (быстро, мало RAM)
 """
-import os
-import numpy as np
+import json
 from pathlib import Path
+
+import numpy as np
 from tqdm import tqdm
+from datasets import load_dataset
 from tokenizers import Tokenizer
 from tokenizers.models import Unigram
 from tokenizers.trainers import UnigramTrainer
 from tokenizers.pre_tokenizers import Metaspace
 from tokenizers.normalizers import NFC
-from datasets import load_dataset
 
 VOCAB_SIZE = 32000
-DATASET_NAME = "HuggingFaceFW/fineweb-2"   # ← FIX: было fineweb (english-only)
+SPECIAL_TOKENS = ["<pad>", "<unk>", "<bos>", "<eos>"]
+PAD_ID, UNK_ID, BOS_ID, EOS_ID = 0, 1, 2, 3
+
+DATASET_NAME = "HuggingFaceFW/fineweb-2"
 DATASET_CONFIG = "rus_Cyrl"
 MAX_SAMPLES = 1_000_000
 
+RAW_DIR = Path("data/raw")
+PROC_DIR = Path("data/processed")
+TOK_DIR = Path("tokenizer")
+JSONL_FILE = RAW_DIR / "fineweb_ru.jsonl"
+TOK_TRAIN_TXT = RAW_DIR / "tokenizer_train.txt"
+BIN_FILE = PROC_DIR / "fineweb_ru_tokens.bin"
 
-def download_and_prepare_data(output_dir: str = "data/raw"):
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
+TOK_TRAIN_BYTES = 512 * 1024 ** 2   # срез для обучения токенизатора
+
+
+def download_raw():
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Загрузка {DATASET_NAME} ({DATASET_CONFIG})...")
-    dataset = load_dataset(DATASET_NAME, name=DATASET_CONFIG, split="train", streaming=True)
-    output_file = Path(output_dir) / "fineweb_ru.txt"
-    with open(output_file, "w", encoding="utf-8") as f:
-        for i, sample in enumerate(tqdm(dataset, total=MAX_SAMPLES, desc="Загрузка")):
-            if i >= MAX_SAMPLES:
+    ds = load_dataset(DATASET_NAME, name=DATASET_CONFIG, split="train", streaming=True)
+    n = 0
+    with open(JSONL_FILE, "w", encoding="utf-8") as f:
+        for sample in tqdm(ds, total=MAX_SAMPLES, desc="Загрузка"):
+            if n >= MAX_SAMPLES:
                 break
-            f.write(sample["text"] + "\n\n")
-    print(f"Сохранено {MAX_SAMPLES} текстов в {output_file}")
-    return output_file
+            text = (sample.get("text") or "").strip()
+            if len(text) < 64:
+                continue
+            f.write(json.dumps({"text": text}, ensure_ascii=False) + "\n")
+            n += 1
+    print(f"Сохранено {n:,} документов -> {JSONL_FILE}")
+    return JSONL_FILE
 
 
-def train_tokenizer(text_file: str, output_dir: str = "tokenizer"):
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-    print("Обучение Unigram-токенизатора...")
+def train_tokenizer(jsonl_file: Path):
+    TOK_DIR.mkdir(parents=True, exist_ok=True)
+
+    written = 0
+    with open(jsonl_file, "r", encoding="utf-8") as fin, \
+         open(TOK_TRAIN_TXT, "w", encoding="utf-8") as fout:
+        for line in fin:
+            if written >= TOK_TRAIN_BYTES:
+                break
+            text = json.loads(line)["text"]
+            fout.write(text + "\n\n")
+            written += len(text.encode("utf-8"))
+    print(f"Срез для токенизатора: {written / 1024**2:.0f} MB")
+
     tokenizer = Tokenizer(Unigram())
-    tokenizer.normalizer = NFC()            # ← FIX: нормализация для кириллицы
-    tokenizer.pre_tokenizer = Metaspace()
+    tokenizer.normalizer = NFC()
+    tokenizer.pre_tokenizer = Metaspace(replacement="▁", prepend_scheme="always")
+
     trainer = UnigramTrainer(
         vocab_size=VOCAB_SIZE,
-        special_tokens=["<pad>", "<unk>", "<bos>", "<eos>"],
-        limit_alphabet=1000,
+        special_tokens=SPECIAL_TOKENS,
+        unk_token="<unk>",
+        unk_id=UNK_ID,            # ← иначе unk_id=0 = <pad>
+        limit_alphabet=4000,      # кириллица + латиница + Metaspace-префиксы
+        max_piece_length=16,
+        n_sub_iterations=2,
+        show_progress=True,
     )
-    tokenizer.train([text_file], trainer)
-    tokenizer_path = Path(output_dir) / "tokenizer.json"
-    tokenizer.save(str(tokenizer_path))
-    print(f"Токенизатор сохранён: {tokenizer_path}, vocab={tokenizer.get_vocab_size()}")
+    print("Обучение Unigram-токенизатора...")
+    tokenizer.train([str(TOK_TRAIN_TXT)], trainer)
+
+    assert tokenizer.token_to_id("<unk>") == UNK_ID
+    assert tokenizer.token_to_id("<eos>") == EOS_ID
+    assert tokenizer.get_vocab_size() < 65536, "uint16 переполнится"
+
+    path = TOK_DIR / "tokenizer.json"
+    tokenizer.save(str(path))
+    print(f"Токенизатор: {path}, vocab={tokenizer.get_vocab_size()}")
+    print("sanity:", tokenizer.encode("Привет, мир! Это проверка токенизатора.").tokens[:12])
     return tokenizer
 
 
-def tokenize_and_save(text_file: str, tokenizer: Tokenizer, output_dir: str = "data/processed"):
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-    output_file = Path(output_dir) / "fineweb_ru_tokens.bin"
-    BATCH = 1000
-    print("Токенизация батчами по строкам...")
-    with open(text_file, "r", encoding="utf-8") as fin, open(output_file, "wb") as fout:
-        batch = []
+def tokenize_and_save(jsonl_file: Path, tokenizer: Tokenizer):
+    PROC_DIR.mkdir(parents=True, exist_ok=True)
+    BATCH = 512
+    total = 0
+    buf, docs = [], []
+
+    def flush(fout):
+        nonlocal total, buf, docs
+        if not docs:
+            return
+        for enc in tokenizer.encode_batch(docs):
+            buf.extend(enc.ids)
+            buf.append(EOS_ID)          # ← граница документа
+        arr = np.asarray(buf, dtype=np.uint16)
+        arr.tofile(fout)
+        total += arr.size
+        buf, docs = [], []
+
+    with open(jsonl_file, "r", encoding="utf-8") as fin, open(BIN_FILE, "wb") as fout:
         for line in tqdm(fin, desc="Токенизация"):
-            batch.append(line)
-            if len(batch) >= BATCH:
-                for enc in tokenizer.encode_batch(batch):
-                    np.array(enc.ids, dtype=np.uint16).tofile(fout)
-                batch = []
-        if batch:
-            for enc in tokenizer.encode_batch(batch):
-                np.array(enc.ids, dtype=np.uint16).tofile(fout)
-    file_size = output_file.stat().st_size
-    num_tokens = file_size // 2
-    print(f"Сохранено {num_tokens:,} токенов ({file_size / 1024**3:.2f} GB)")
-    return output_file
+            docs.append(json.loads(line)["text"])
+            if len(docs) >= BATCH:
+                flush(fout)
+        flush(fout)
+
+    size = BIN_FILE.stat().st_size
+    print(f"Сохранено {total:,} токенов ({size / 1024**3:.2f} GB) -> {BIN_FILE}")
+    return BIN_FILE
 
 
 if __name__ == "__main__":
-    text_file = download_and_prepare_data()
-    tokenizer = train_tokenizer(text_file)
-    bin_file = tokenize_and_save(text_file, tokenizer)
+    jsonl = download_raw()
+    tok = train_tokenizer(jsonl)
+    binf = tokenize_and_save(jsonl, tok)
     print("\n✅ Данные готовы.")
-    print(f"Токенизатор: tokenizer/tokenizer.json")
-    print(f"Данные: {bin_file}")
+    print(f"Токенизатор: {TOK_DIR / 'tokenizer.json'}")
+    print(f"Данные:      {binf}")

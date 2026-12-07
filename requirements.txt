@@ -1,5 +1,8 @@
+# ВНИМАНИЕ: для RTX 5090 (sm_120) torch ставить отдельно, cu128-билдом:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+# Обычный PyPI-wheel может не содержать ядер под Blackwell.
 torch>=2.7.0
 numpy>=1.24.0
-tokenizers>=0.15.0
-datasets>=2.16.0
+tokenizers>=0.20.0
+datasets>=3.0.0
 tqdm>=4.66.0
