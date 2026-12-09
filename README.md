@@ -1,11 +1,11 @@
 # Bini v1
 
-Русская LLM на ~119M параметров. Pretrain на FineWeb-2 (rus_Cyrl), SFT на alpaca-ru.
+Русская LLM на ~119M параметров. Prеtrain на FineWeb-2 (rus_Cyrl), SFT на alpaca-ru.
 
 ## Архитектура
 
-| Параметр | Значение |
-|----------|----------|
+| | |
+|---|---|
 | Параметры | ~119M (94M без эмбеддингов) |
 | Слои | 15, pre-norm, sequential (Attention → FFN) |
 | Dim / FFN | 768 / 2048 (SwiGLU) |
@@ -18,13 +18,10 @@
 
 ## Данные
 
-**Pretrain:** `HuggingFaceFW/fineweb-2`, конфиг `rus_Cyrl`, 1M документов (~1B токенов)
-
-**Токенизатор:** Unigram 32k, NFC, Metaspace; `<pad>=0`, `<unk>=1`, `<bos>=2`, `<eos>=3`; EOS после каждого документа
-
-**SFT:** `d0rj/alpaca-ru` (~47k)
-
-**Чат-токены:** `<|im_start|>`, `<|im_end|>`, `<|user|>`, `<|assistant|>`
+- **Pretrain:** `HuggingFaceFW/fineweb-2`, конфиг `rus_Cyrl`, 1M документов (~1B токенов)
+- **Токенизатор:** Unigram 32k, NFC, Metaspace; `<pad>=0`, `<unk>=1`, `<bos>=2`, `<eos>=3`; EOS после каждого документа
+- **SFT:** `d0rj/alpaca-ru` (~47k)
+- **Чат-токены:** `<|im_start|>`, `<|im_end|>`, `<|user|>`, `<|assistant|>`
 
 ## Установка
 
@@ -42,13 +39,12 @@ python train.py               # pretrain
 python add_chat_tokens.py     # +4 токена, resize эмбеддингов
 python sft.py                 # SFT
 python generate.py --prompt "Привет! Расскажи о себе." --stream
-python chat.py                # GUI-чат с историей и стримингом
 ```
 
 ## Pretrain (`train.py`)
 
 | Параметр | Значение |
-|----------|----------|
+|---|---|
 | batch_size / grad_accum | 8 / 16 |
 | Токенов на шаг оптимизатора | 262 144 |
 | LR | 3e-4, cosine до 10%, warmup авто (5%, ≤2000) |
@@ -58,22 +54,17 @@ python chat.py                # GUI-чат с историей и стримин
 | Grad clip | 1.0 |
 | Val | хвост файла, 0.5% |
 
-`max_steps` считается автоматически от размера данных, в шагах оптимизатора.
-
-Память: ~16–18 ГБ при `batch_size=8`. Есть запас — поднимай batch и снижай accum, сохраняя произведение 128.
-
-`grad_checkpointing: True` — если нужно больше batch.
-
-`resume: "auto"` — продолжение с последнего чекпоинта.
-
-`use_compile: False` по умолчанию (Blackwell — сначала eager).
-
-Хранятся 3 последних step-чекпоинта + `best` + `final`.
+- `max_steps` считается автоматически от размера данных, в шагах оптимизатора.
+- Память: ~16–18 ГБ при `batch_size=8`. Есть запас — поднимай batch и снижай accum, сохраняя произведение 128.
+- `grad_checkpointing: True` — если нужно больше batch.
+- `resume: "auto"` — продолжение с последнего чекпоинта.
+- `use_compile: False` по умолчанию (Blackwell — сначала eager).
+- Хранятся 3 последних step-чекпоинта + `best` + `final`.
 
 ## SFT (`sft.py`)
 
 | Параметр | Значение |
-|----------|----------|
+|---|---|
 | max_len | 512 (динамический паддинг) |
 | batch_size / grad_accum | 8 / 4 |
 | LR | 1e-5, cosine, warmup 100 |
@@ -98,27 +89,16 @@ python generate.py --prompt "..." --temperature 0.7 --top_k 40 --top_p 0.9 --str
 ```
 
 Флаги: `--ckpt`, `--tokenizer`, `--max_tokens`, `--temperature`, `--top_k`, `--top_p`, `--rep_penalty`, `--seed`, `--stream`.
-
 Стоп по `<|im_end|>`, `<|im_start|>`, `<eos>`. Длина ограничена контекстом 2048.
 
-## Чат-интерфейс (`chat.py`)
+## Multi-GPU (DDP)
 
-GUI на tkinter (входит в Python, ничего доустанавливать не надо).
+Запуск на N GPU (например, 2×RTX 5090):
 
 ```bash
-python chat.py --ckpt checkpoints/bini_v1_sft.pt --tokenizer tokenizer/tokenizer_chat.json
+torchrun --nproc_per_node=2 train.py
+torchrun --nproc_per_node=2 sft.py
 ```
-
-**Возможности:**
-- История диалога с контекстом
-- Стриминг ответов токен за токеном
-- Кнопка «Новый чат» — очистка истории и окна
-- Настройки на лету: слайдер температуры, спинбокс `max_tokens`
-- Раскраска ролей: user (синий), assistant (зелёный), system (серый)
-- Горячие клавиши: `Enter` — отправить, `Shift+Enter` — новая строка
-- Автообрезка длинной истории при переполнении контекста
-
-Генерация идёт в отдельном потоке, UI не блокируется.
 
 ## Артефакты
 
@@ -137,11 +117,9 @@ checkpoints/bini_v1_sft_best.pt
 
 ## Проверка запуска
 
-Pretrain loss стартует около `ln(32000) ≈ 10.37` и падает. Мгновенный ноль или NaN — стоп.
-
-В логе печатается пик памяти (GB) и tok/s по шагам оптимизатора.
-
-SFT loss начинается примерно с уровня pretrain-val и снижается медленно.
+1. Pretrain loss стартует около `ln(32000) ≈ 10.37` и падает. Мгновенный ноль или NaN — стоп.
+2. В логе печатается пик памяти (GB) и tok/s по шагам оптимизатора.
+3. SFT loss начинается примерно с уровня pretrain-val и снижается медленно.
 
 ## Ограничения
 
@@ -149,3 +127,4 @@ SFT loss начинается примерно с уровня pretrain-val и �
 - Только русский язык.
 - Контекст 2048, адекватная генерация — 200–500 токенов.
 - Альтернативный SFT: `IlyaGusev/saiga_scored` с фильтром `score >= 0.6`.
+```
