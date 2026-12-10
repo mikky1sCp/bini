@@ -76,16 +76,16 @@ CONFIG = {
     "n_layers": 15,
     "n_heads": 12,
     "n_kv_heads": 4,
-    "max_seq_len": 2048,
+    "max_seq_len": 1024,
     "dropout": 0.0,
     # Обучение
-    "batch_size": 8,          # на ОДНУ GPU
-    "grad_accum_steps": 16,   # эффективный batch = bs * accum * world
+    "batch_size": 2,          # на ОДНУ GPU
+    "grad_accum_steps": 32,   # эффективный batch = bs * accum * world
     "learning_rate": 3e-4,
     "min_lr_frac": 0.1,
     "weight_decay": 0.1,
     "warmup_steps": None,     # авто: 5% от max_steps, не больше 2000
-    "epochs": 1.5,
+    "epochs": 1,
     "max_steps": None,
     "grad_clip": 1.0,
     # Данные / сохранение
@@ -99,7 +99,7 @@ CONFIG = {
     "save_total_limit": 3,
     "resume": None,           # None | "auto" | путь к .pt
     # Скорость
-    "grad_checkpointing": False,
+    "grad_checkpointing": True,
     "use_compile": False,
 }
 
