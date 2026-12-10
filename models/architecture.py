@@ -70,7 +70,7 @@ class GroupedAttention(nn.Module):
         q, k, v = [t.transpose(1, 2) for t in (q, k, v)]
         
         with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
-            out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=True)
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=True)
         
         out = out.transpose(1, 2).contiguous().view(B, T, C)
         return self.o_proj(out)
