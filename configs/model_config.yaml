@@ -1,0 +1,13 @@
+# Model architecture configuration
+vocab_size: 151936  # Qwen2.5 tokenizer size
+dim: 512
+n_layers: 8
+n_heads: 8
+n_kv_heads: 2
+hidden_dim: 1408
+max_seq_len: 1024
+tie_embeddings: true
+
+# Training specifics
+use_gradient_checkpointing: true
+use_flash_attention: true
